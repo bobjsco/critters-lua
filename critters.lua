@@ -36,6 +36,7 @@ spawn(function()
         local runservice = game:GetService('RunService')
         local Players = game:GetService('Players')
         local uis = game:GetService('UserInputService')
+        local camera = workspace.CurrentCamera
         local ins = Instance.new
         local v3 = Vector3.new
         local cf = CFrame.new
@@ -312,52 +313,17 @@ spawn(function()
         end
 
         -- ============================================
-        -- CLICK FLING (replaces reanimate fling)
+        -- BIND MODE VARIABLES (MUST be declared before click fling handler)
         -- ============================================
-        local clickActiveSphere = nil
+        local bindMode = false
+        local bindStep = 0
+        local bindSelectedSphere = nil
+        local playerBindings = {}
+        local bindSphereHighlight = nil
+        local bindPlayerHighlight = nil
+        local bindBeams = {} -- green beam lines for bound pairs
 
-        Mouse.Button1Down:Connect(function()
-                if bindMode then return end
-                if abilityActive then return end
-                if clickActiveSphere then return end
 
-                -- Find nearest player to mouse hit
-                local clickPos = Mouse.Hit.Position
-                local nearestChar = nil
-                local nearestDist = math.huge
-                for _, plr in ipairs(Players:GetPlayers()) do
-                        if plr ~= Player and plr.Character and plr.Character:FindFirstChild('HumanoidRootPart') then
-                                local targetHum = plr.Character:FindFirstChildOfClass('Humanoid')
-                                if targetHum and targetHum.Health > 0 then
-                                        local dist = (plr.Character.HumanoidRootPart.Position - clickPos).Magnitude
-                                        if dist < nearestDist and dist < 100 then
-                                                nearestDist = dist
-                                                nearestChar = plr.Character
-                                        end
-                                end
-                        end
-                end
-
-                if nearestChar then
-                        -- Send nearest available sphere to fling them
-                        for i = 1, totalSpheres do
-                                if spheres[i] and spheres[i].state == 'crown' then
-                                        local s = spheres[i]
-                                        clickActiveSphere = s
-                                        s.state = 'click'
-                                        s.abilityTarget = nearestChar
-                                        s.abilityReturnTimer = tick()
-                                        -- Direct fling via velocity on sphere
-                                        local targetRoot = nearestChar.HumanoidRootPart or nearestChar:FindFirstChild('Torso')
-                                        if targetRoot then
-                                                local dir = (targetRoot.Position - s.handle.Position).Unit
-                                                s.abilityVelocity = dir * 200
-                                        end
-                                        break
-                                end
-                        end
-                end
-        end)
 
         -- ============================================
         -- TOUCHED EVENTS (fling on contact)
@@ -379,11 +345,6 @@ spawn(function()
                                 if targetHum and targetHum.Health > 0 and targetHum ~= hum then
                                         flingPlayer(targetChar, sData.handle)
                                         sData.lastFlingTime = tick()
-                                        -- If this was a click sphere, return it
-                                        if sData.state == 'click' then
-                                                sData.state = 'returning'
-                                                sData.abilityReturnTimer = tick()
-                                        end
                                 end
                         end
                         sData.hitbox.Touched:Connect(onTouched)
@@ -398,9 +359,6 @@ spawn(function()
         local abilityName = nil
         local abilityStartTime = 0
         local cooldowns = {q = 0, e = 0, r = 0, f = 0, c = 0}
-
-        -- Bind mode flag (declared early so click fling handler can see it)
-        local bindMode = false
 
         local function getNearestPlayers(fromPos, count, excludeChar)
                 local playerList = {}
@@ -425,6 +383,7 @@ spawn(function()
 
         -- Q: SPHERE JUGGLE - juggle all spheres in a cascade pattern
         local function activateQ()
+                if bindMode then return end
                 if abilityActive or crownizeActive then return end
                 if tick() < cooldowns.q then return end
                 abilityActive = true
@@ -442,6 +401,7 @@ spawn(function()
 
         -- E: SPHERE SHOTGUN - all spheres fire toward mouse position
         local function activateE()
+                if bindMode then return end
                 if abilityActive or crownizeActive then return end
                 if tick() < cooldowns.e then return end
                 abilityActive = true
@@ -465,6 +425,7 @@ spawn(function()
 
         -- R: SPHERE VORTEX - spheres orbit player fast, fling anyone close
         local function activateR()
+                if bindMode then return end
                 if abilityActive or crownizeActive then return end
                 if tick() < cooldowns.r then return end
                 abilityActive = true
@@ -480,6 +441,7 @@ spawn(function()
 
         -- F: SPHERE HOMING - each sphere picks a different player and chases them
         local function activateF()
+                if bindMode then return end
                 if abilityActive or crownizeActive then return end
                 if tick() < cooldowns.f then return end
                 abilityActive = true
@@ -503,64 +465,91 @@ spawn(function()
         local crownizeActive = false
 
         -- ============================================
-        -- H: BIND SYSTEM - click sphere (glows green), click player (glows green)
-        -- Bound players always get their assigned sphere when G is pressed
-        -- If override, old binding is removed and sphere goes to next player on G
+        -- H: BIND SYSTEM - camera raycast to select sphere/player
+        -- Green glow + green beam line between bound pairs
         -- ============================================
-        local bindStep = 0
-        local bindSelectedSphere = nil
-        local playerBindings = {}
-        local sphereHighlight = nil
-        local playerHighlight = nil
-
-        local function createHighlight(part)
-                local glow = ins('Part', workspace)
-                glow.Name = 'BindHighlight'
-                glow.Size = part.Size + v3(0.6, 0.6, 0.6)
-                glow.Transparency = 0.35
-                glow.BrickColor = BrickColor.new('Lime green')
-                glow.Material = Enum.Material.Neon
-                glow.CanCollide = false
-                glow.Anchored = true
-                glow.Massless = true
-                glow.CastShadow = false
-                local weld = ins('Weld', glow)
-                weld.Part0 = part
-                weld.Part1 = glow
-                weld.C0 = cf(0, 0, 0)
-                weld.C1 = cf(0, 0, 0)
-                return glow
+        local function clearBindHighlights()
+                if bindSphereHighlight then pcall(function() bindSphereHighlight:Destroy() end) bindSphereHighlight = nil end
+                if bindPlayerHighlight then pcall(function() bindPlayerHighlight:Destroy() end) bindPlayerHighlight = nil end
         end
 
-        local function clearHighlights()
-                if sphereHighlight then pcall(function() sphereHighlight:Destroy() end) sphereHighlight = nil end
-                if playerHighlight then pcall(function() playerHighlight:Destroy() end) playerHighlight = nil end
+        local function clearAllBeams()
+                for _, beamData in ipairs(bindBeams) do
+                        if beamData.part and beamData.part.Parent then
+                                pcall(function() beamData.part:Destroy() end)
+                        end
+                end
+                bindBeams = {}
+        end
+
+        local function rebuildBeams()
+                clearAllBeams()
+                for plrName, sphereIdx in pairs(playerBindings) do
+                        local s = spheres[sphereIdx]
+                        if s and s.handle and s.handle.Parent then
+                                local targetPlr = Players:FindFirstChild(plrName)
+                                if targetPlr and targetPlr.Character and targetPlr.Character:FindFirstChild('HumanoidRootPart') then
+                                        local beam = ins('Part', workspace)
+                                        beam.Name = 'BindBeam_' .. plrName
+                                        beam.Size = v3(0.15, 0.15, 1)
+                                        beam.Transparency = 0.25
+                                        beam.BrickColor = BrickColor.new('Lime green')
+                                        beam.Material = Enum.Material.Neon
+                                        beam.Anchored = true
+                                        beam.CanCollide = false
+                                        beam.CastShadow = false
+                                        beam.Massless = true
+                                        beam.Parent = workspace
+                                        table.insert(bindBeams, {part = beam, sphereIdx = sphereIdx, plrName = plrName})
+                                end
+                        end
+                end
         end
 
         local function startBindMode()
-                if abilityActive then return end
+                -- Cancel any active ability so spheres freeze
+                if abilityActive then
+                        abilityActive = false
+                        abilityName = nil
+                end
+                -- Cancel crownize too
+                if crownizeActive then
+                        crownizeActive = false
+                end
+                -- Force ALL spheres to crown state so they freeze in place
+                for i = 1, totalSpheres do
+                        if spheres[i] then
+                                spheres[i].state = 'crown'
+                                spheres[i].abilityTarget = nil
+                                spheres[i].abilityVelocity = v3(0, 0, 0)
+                        end
+                end
                 bindMode = true
                 bindStep = 1
                 bindSelectedSphere = nil
-                clearHighlights()
-                sendNotification('BIND MODE: Click on a sphere (it will glow green)', 5)
+                clearBindHighlights()
+                sendNotification('BIND MODE: Click on a sphere', 5)
         end
 
-        -- Bind click handler - intercepts clicks only during bind mode
-        local bindClickConn = nil
+        -- Bind click handler - uses screen-space projection to find closest sphere/player to cursor
         bindClickConn = Mouse.Button1Down:Connect(function()
                 if not bindMode then return end
 
+                local mouseVP = Vector2.new(Mouse.X, Mouse.Y)
+
                 if bindStep == 1 then
-                        local clickPos = Mouse.Hit.Position
+                        -- Step 1: project each sphere to screen, find closest to mouse cursor
                         local closestSphere = nil
-                        local closestDist = math.huge
+                        local closestScreenDist = math.huge
                         for i = 1, totalSpheres do
                                 if spheres[i] and spheres[i].handle and spheres[i].handle.Parent then
-                                        local dist = (spheres[i].handle.Position - clickPos).Magnitude
-                                        if dist < closestDist and dist < 8 then
-                                                closestDist = dist
-                                                closestSphere = i
+                                        local screenPos, onScreen = camera:WorldToScreenPoint(spheres[i].handle.Position)
+                                        if onScreen then
+                                                local screenDist = (Vector2.new(screenPos.X, screenPos.Y) - mouseVP).Magnitude
+                                                if screenDist < closestScreenDist and screenDist < 120 then
+                                                        closestScreenDist = screenDist
+                                                        closestSphere = i
+                                                end
                                         end
                                 end
                         end
@@ -568,38 +557,66 @@ spawn(function()
                         if closestSphere then
                                 bindSelectedSphere = closestSphere
                                 bindStep = 2
-                                clearHighlights()
-                                if spheres[closestSphere] and spheres[closestSphere].handle then
-                                        sphereHighlight = createHighlight(spheres[closestSphere].handle)
+                                clearBindHighlights()
+                                -- Green glow on the sphere
+                                local s = spheres[closestSphere]
+                                if s and s.handle then
+                                        bindSphereHighlight = ins('Part', workspace)
+                                        bindSphereHighlight.Name = 'BindGlow'
+                                        bindSphereHighlight.Size = s.handle.Size + v3(0.8, 0.8, 0.8)
+                                        bindSphereHighlight.Transparency = 0.3
+                                        bindSphereHighlight.BrickColor = BrickColor.new('Lime green')
+                                        bindSphereHighlight.Material = Enum.Material.Neon
+                                        bindSphereHighlight.Anchored = true
+                                        bindSphereHighlight.CanCollide = false
+                                        bindSphereHighlight.CastShadow = false
+                                        bindSphereHighlight.Massless = true
                                 end
-                                sendNotification('Sphere ' .. closestSphere .. ' selected (GREEN)! Now click on a player', 5)
+                                sendNotification('Sphere ' .. closestSphere .. ' selected! Now click a player', 5)
                         else
-                                sendNotification('No sphere nearby, click closer to one', 3)
+                                sendNotification('No sphere near cursor, aim at one', 3)
                         end
 
                 elseif bindStep == 2 then
-                        local clickPos = Mouse.Hit.Position
+                        -- Step 2: project each player to screen, find closest to mouse cursor
                         local nearestPlayer = nil
-                        local nearestDist = math.huge
+                        local nearestScreenDist = math.huge
                         for _, plr in ipairs(Players:GetPlayers()) do
-                                if plr ~= Player and plr.Character and plr.Character:FindFirstChild('HumanoidRootPart') then
+                                if plr ~= Player and plr.Character then
                                         local tHum = plr.Character:FindFirstChildOfClass('Humanoid')
                                         if tHum and tHum.Health > 0 then
-                                                local dist = (plr.Character.HumanoidRootPart.Position - clickPos).Magnitude
-                                                if dist < nearestDist and dist < 15 then
-                                                        nearestDist = dist
-                                                        nearestPlayer = plr
+                                                local tRoot = plr.Character:FindFirstChild('HumanoidRootPart')
+                                                if tRoot then
+                                                        -- Project player root to screen
+                                                        local headPos = tRoot.Position + v3(0, 3, 0) -- aim at torso height
+                                                        local screenPos, onScreen = camera:WorldToScreenPoint(headPos)
+                                                        if onScreen then
+                                                                local screenDist = (Vector2.new(screenPos.X, screenPos.Y) - mouseVP).Magnitude
+                                                                if screenDist < nearestScreenDist and screenDist < 200 then
+                                                                        nearestScreenDist = screenDist
+                                                                        nearestPlayer = plr
+                                                                end
+                                                        end
                                                 end
                                         end
                                 end
                         end
 
                         if nearestPlayer then
-                                -- Make the player glow GREEN
-                                clearHighlights()
+                                -- Green glow on the player
+                                clearBindHighlights()
                                 local tRoot = nearestPlayer.Character:FindFirstChild('HumanoidRootPart')
                                 if tRoot then
-                                        playerHighlight = createHighlight(tRoot)
+                                        bindPlayerHighlight = ins('Part', workspace)
+                                        bindPlayerHighlight.Name = 'BindGlow'
+                                        bindPlayerHighlight.Size = tRoot.Size + v3(1, 1, 1)
+                                        bindPlayerHighlight.Transparency = 0.3
+                                        bindPlayerHighlight.BrickColor = BrickColor.new('Lime green')
+                                        bindPlayerHighlight.Material = Enum.Material.Neon
+                                        bindPlayerHighlight.Anchored = true
+                                        bindPlayerHighlight.CanCollide = false
+                                        bindPlayerHighlight.CastShadow = false
+                                        bindPlayerHighlight.Massless = true
                                 end
 
                                 -- If this player was already bound to a DIFFERENT sphere, remove old binding
@@ -619,23 +636,17 @@ spawn(function()
 
                                 -- Save the binding
                                 playerBindings[nearestPlayer.Name] = bindSelectedSphere
-                                sendNotification('Bound ' .. nearestPlayer.Name .. ' to sphere ' .. bindSelectedSphere .. '!', 5)
-                                local bindList = ''
-                                local count = 0
-                                for name, idx in pairs(playerBindings) do
-                                        bindList = bindList .. name .. '=' .. idx .. ' '
-                                        count = count + 1
-                                end
-                                if count > 0 then
-                                        sendNotification('Bindings: ' .. bindList, 6)
-                                end
+                                sendNotification('Bound ' .. nearestPlayer.Name .. ' -> sphere ' .. bindSelectedSphere, 5)
 
-                                -- Keep green glow for 1.5s so user sees it
-                                task.delay(1.5, function()
-                                        clearHighlights()
+                                -- Rebuild green beam lines
+                                rebuildBeams()
+
+                                -- Keep green glow for 1 second then clear
+                                task.delay(1, function()
+                                        clearBindHighlights()
                                 end)
                         else
-                                sendNotification('No player nearby, click closer to someone', 3)
+                                sendNotification('No player near cursor, aim at someone', 3)
                         end
 
                         bindMode = false
@@ -645,6 +656,7 @@ spawn(function()
         end)
 
         local function toggleCrownize()
+                if bindMode then return end
                 if abilityActive then return end
                 crownizeActive = not crownizeActive
                 if crownizeActive then
@@ -719,6 +731,7 @@ spawn(function()
 
         -- C: SPIN TOWER - spheres on ground, spin, launch up into tower, fall onto back in undecagon
         local function activateC()
+                if bindMode then return end
                 if abilityActive or crownizeActive then return end
                 if tick() < cooldowns.c then return end
                 abilityActive = true
@@ -809,6 +822,24 @@ spawn(function()
                         if not s.handle or not s.handle.Parent then continue end
                         if not s.bp or not s.bp.Parent or not s.bg or not s.bg.Parent then continue end
 
+                        -- Freeze all spheres in place during bind mode
+                        if bindMode then
+                                s.bp.Position = s.bp.Position
+                                s.bg.CFrame = s.bg.CFrame
+                                s.handle.Velocity = v3(0, 0, 0)
+                                s.handle.RotVelocity = v3(0, 0, 0)
+                                -- Update sphere highlight position to follow the sphere
+                                if bindSphereHighlight and bindSelectedSphere == i then
+                                        bindSphereHighlight.CFrame = s.handle.CFrame
+                                end
+                                continue
+                        end
+
+                        -- Update sphere highlight position (follows selected sphere even after bind mode)
+                        if bindSphereHighlight and bindSelectedSphere and i == bindSelectedSphere and s.handle then
+                                bindSphereHighlight.CFrame = s.handle.CFrame
+                        end
+
                         s.bobPhase = s.bobPhase + dt * 4
 
                         if s.state == 'crown' then
@@ -822,29 +853,6 @@ spawn(function()
                                 s.bg.CFrame = targetPos
                                 s.handle.Velocity = v3(0, 0, 0)
                                 s.handle.RotVelocity = v3(0, 3, 0)
-
-                        elseif s.state == 'click' then
-                                -- Click sphere flying toward target
-                                s.bp.Position = s.bp.Position + s.abilityVelocity * dt
-                                s.bg.CFrame = cf(s.handle.Position, s.handle.Position + s.abilityVelocity)
-                                s.handle.RotVelocity = s.abilityVelocity * 0.3
-
-                                -- Timeout after 1.5s, return
-                                if now - s.abilityReturnTimer > 1.5 then
-                                        s.state = 'returning'
-                                        s.abilityReturnTimer = now
-                                end
-
-                                -- Check if reached target area
-                                if s.abilityTarget and s.abilityTarget.Parent then
-                                        local tRoot = s.abilityTarget:FindFirstChild('HumanoidRootPart')
-                                        if tRoot and (s.handle.Position - tRoot.Position).Magnitude < 5 then
-                                                flingPlayer(s.abilityTarget, s.handle)
-                                                s.lastFlingTime = now
-                                                s.state = 'returning'
-                                                s.abilityReturnTimer = now
-                                        end
-                                end
 
                         elseif s.state == 'ability' then
                                 local elapsed = now - abilityStartTime
@@ -1067,10 +1075,55 @@ spawn(function()
                                         s.handle.RotVelocity = v3(0, 5, 0)
                                 else
                                         s.state = 'crown'
-                                        if s == clickActiveSphere then
-                                                clickActiveSphere = nil
-                                        end
                                 end
+                        end
+                end
+        end)
+
+        -- ============================================
+        -- UPDATE BIND BEAMS + HIGHLIGHTS EVERY FRAME
+        -- ============================================
+        runservice.Heartbeat:Connect(function()
+                -- Update green beam lines between bound sphere-player pairs
+                for _, beamData in ipairs(bindBeams) do
+                        local s = spheres[beamData.sphereIdx]
+                        local targetPlr = Players:FindFirstChild(beamData.plrName)
+                        if s and s.handle and s.handle.Parent and targetPlr and targetPlr.Character and targetPlr.Character:FindFirstChild('HumanoidRootPart') then
+                                local spherePos = s.handle.Position
+                                local playerPos = targetPlr.Character.HumanoidRootPart.Position
+                                local midPoint = (spherePos + playerPos) / 2
+                                local dist = (spherePos - playerPos).Magnitude
+                                local dir = (playerPos - spherePos).Unit
+                                beamData.part.CFrame = cf(midPoint, midPoint + dir) * cf(0, 0, -dist / 2)
+                                beamData.part.Size = v3(0.15, 0.15, dist)
+                        else
+                                pcall(function() beamData.part:Destroy() end)
+                                beamData.part = nil
+                        end
+                end
+                -- Clean up nil beams
+                for i = #bindBeams, 1, -1 do
+                        if not bindBeams[i].part or not bindBeams[i].part.Parent then
+                                table.remove(bindBeams, i)
+                        end
+                end
+
+                -- Update player highlight position (follows the player)
+                if bindPlayerHighlight and bindPlayerHighlight.Parent then
+                        for plrName, _ in pairs(playerBindings) do
+                                local tPlr = Players:FindFirstChild(plrName)
+                                if tPlr and tPlr.Character and tPlr.Character:FindFirstChild('HumanoidRootPart') then
+                                        bindPlayerHighlight.CFrame = tPlr.Character.HumanoidRootPart.CFrame
+                                        break
+                                end
+                        end
+                end
+
+                -- Update sphere highlight position (in case sphere moves after bind ends)
+                if bindSphereHighlight and bindSphereHighlight.Parent and bindSelectedSphere then
+                        local s = spheres[bindSelectedSphere]
+                        if s and s.handle and s.handle.Parent then
+                                bindSphereHighlight.CFrame = s.handle.CFrame
                         end
                 end
         end)
